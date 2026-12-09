@@ -1068,7 +1068,7 @@ public partial class GroupDailyReportModule
             .Replace("__DATE_RANGE__", EscapeHtml(dateRange))
             .Replace("__THEME_NAME__", themeName)
             .Replace("__GROUP_AVATAR__", groupAvatar)
-            .Replace("__TOTAL__", totalMessages.ToString(CultureInfo.InvariantCulture))
+            .Replace("__TOTAL__", totalMessages.ToString(CultureInfo.InvariantCulture) + "/♾️")
             .Replace("__PARTICIPANTS__", participants.ToString(CultureInfo.InvariantCulture))
             .Replace("__ACTIVE_RANGE__", activeRange)
             .Replace("__TOPICS_CARD__", topicsCard)
@@ -1098,7 +1098,7 @@ public partial class GroupDailyReportModule
             : windowStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " ~ "
                 + windowEnd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         builder.AppendLine("📅 " + dateRange);
-        builder.AppendLine("💬 消息总数：" + totalMessages + " | 👥 参与人数：" + participants
+        builder.AppendLine("💬 消息总数：" + totalMessages + "/♾️ | 👥 参与人数：" + participants
             + " | ⏰ 最活跃：" + activeRange);
         int minTopics = Math.Clamp(Configuration.MinTopics, 0, 10);
         int maxTopics = Math.Clamp(Configuration.MaxTopics, 0, 20);
