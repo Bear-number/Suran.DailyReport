@@ -184,7 +184,7 @@ public class DailyReportConfig
 
 [Module("群聊日报",
     "图片式智能群聊日报：从协议端拉取群聊记录做统计分析（消息数/参与人数/活跃时段/活跃用户），LLM精选话题金句并带人设锐评，渲染成5套主题的精美图片发回群里",
-    defaultCategory: "苏染的工具/QQ与群管理",
+    defaultCategory: "苏染的工具/QQ与扩展",
     EditorUI = typeof(DailyReportUI))]
 public partial class GroupDailyReportModule(
     XmlFunctionCaller functionCaller,
