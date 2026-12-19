@@ -49,20 +49,24 @@ public class DailyReportConfig
     [Description("协议端类型，auto 自动识别，也可指定 napcat / llonebot / snowluma。")]
     public string ApiProvider { get; set; } = "auto";
 
+    [DisplayName("基础·QQ 通道")]
+    [Description("auto=装了 QQ 官方机器人插件（Suran.QQ）就走它，否则走 OneBot 协议端；onebot=只走协议端；qqofficial=只走 QQ 官方机器人")]
+    public string QQChannel { get; set; } = "auto";
+
     [DisplayName("基础·指定机器人昵称")]
     [Description("锐评署名，留空自动获取Bot昵称")]
     public string BotNickname { get; set; } = "";
 
     [DisplayName("基础·可使用日报的群组")]
-    [Description("群号英文逗号分隔，留空=所有群")]
+    [Description("群号或 group_openid 英文逗号分隔，留空=所有群")]
     public string EnabledGroups { get; set; } = "";
 
     [DisplayName("基础·定时排除的群组")]
-    [Description("群号英文逗号分隔，这些群不参与定时自动生成（不影响手动生成）")]
+    [Description("群号或 group_openid 英文逗号分隔，这些群不参与定时自动生成（不影响手动生成）")]
     public string DisabledGroups { get; set; } = "";
 
     [DisplayName("基础·定时开启日报的群组")]
-    [Description("群号英文逗号分隔，留空=与可使用群组一致")]
+    [Description("群号或 group_openid 英文逗号分隔，留空=与可使用群组一致")]
     public string ScheduledGroups { get; set; } = "";
 
     [DisplayName("基础·详细日志")]
@@ -304,18 +308,18 @@ public partial class GroupDailyReportModule(
     string historyAnchorField = "message_seq";
 
     // ---- 报告状态 ----
-    readonly ConcurrentDictionary<long, byte> generatingGroups = new();
+    readonly ConcurrentDictionary<string, byte> generatingGroups = new();
 
     // 多个群同时到点时限并发跑：共用同一个模型实例，并发太高会互相挤，后面的容易写成敷衍的套话。
     // 每群本身已有 generatingGroups 去重，这里只限制总数，不再让所有群排成一条队。
     readonly SemaphoreSlim reportGate = new(2, 2);
     // 每群后台任务都会写这张表，普通 Dictionary 并发写会坏（甚至丢条目），和上面那个引出人的问题是同一类
-    readonly ConcurrentDictionary<long, DateTime> lastReportTimes = new();
+    readonly ConcurrentDictionary<string, DateTime> lastReportTimes = new();
     // 定时补发状态落盘：重启后要知道每群上次成功发送的日期，否则错过窗口就一整天不发
     readonly object scheduleLock = new();
     string scheduleStatePath = "";
     // 失败后的重试节流（只在内存里，重启就重新给一次机会）
-    readonly ConcurrentDictionary<long, DateTime> lastAutoAttempts = new();
+    readonly ConcurrentDictionary<string, DateTime> lastAutoAttempts = new();
     // 补发窗口变长后扫描会持续几小时，限制每分钟只检查一次，别每个 Tick 都去问协议端要群列表
     DateTime lastAutoScan = DateTime.MinValue;
     bool warnedBadAutoTime;
@@ -329,9 +333,9 @@ public partial class GroupDailyReportModule(
     readonly SemaphoreSlim avatarGate = new(6, 6);
     // 补发窗口里每 30 秒就会扫一次，群列表与群名都缓存几分钟，别把协议端当数据库查
     readonly object groupIdCacheLock = new();
-    List<long> cachedScheduledGroupIds = new();
+    List<string> cachedScheduledGroupIds = new();
     DateTime scheduledGroupIdsAt = DateTime.MinValue;
-    readonly ConcurrentDictionary<long, (string Name, DateTime At)> groupNameCache = new();
+    readonly ConcurrentDictionary<string, (string Name, DateTime At)> groupNameCache = new();
     // 人设文本按群现取现用，不再放字段：多群之间会互相覆盖
     // 每群一份的运行时数据（参与者表、群号）随 RunReportAsync 一路传参下去；
     // 以前挂在实例上，定时多群并跑时后一个群一 Clear 就把前一个群正在用的表清了
@@ -369,7 +373,10 @@ public partial class GroupDailyReportModule(
         PruneReportFiles();
         cachedBotNickname = Configuration.BotNickname.Trim();
         ValidateConfiguration();
-        StartReceiveLoop();
+        if (IsOfficialChannel() == false)
+        {
+            StartReceiveLoop();
+        }
         // 启动后主动跑一次定时检查：宿主若只在有消息时才 Tick，安静的群会错过补发窗口
         _ = Task.Run(async () =>
         {
@@ -477,9 +484,9 @@ public partial class GroupDailyReportModule(
             return;
         }
         lastAutoScan = now;
-        List<long> scheduledGroupIds = await ResolveScheduledGroupIds();
+        List<string> scheduledGroupIds = await ResolveScheduledGroupIds();
         bool scheduledExplicit = Configuration.ScheduledGroups.Trim().Length > 0;
-        foreach (long groupId in scheduledGroupIds)
+        foreach (string groupId in scheduledGroupIds)
         {
             if (generatingGroups.ContainsKey(groupId))
             {
@@ -498,7 +505,7 @@ public partial class GroupDailyReportModule(
                 continue;
             }
             // 定时排除名单：只拦定时生成，不影响手动
-            if (SplitList(Configuration.DisabledGroups).Contains(groupId.ToString(CultureInfo.InvariantCulture)))
+            if (SplitList(Configuration.DisabledGroups).Any(entry => SameGroup(entry, groupId)))
             {
                 continue;
             }
@@ -550,8 +557,8 @@ public partial class GroupDailyReportModule(
             {
                 foreach (JsonProperty entry in reports.EnumerateObject())
                 {
-                    if (long.TryParse(entry.Name, NumberStyles.Integer, CultureInfo.InvariantCulture, out long groupId) == false
-                        || entry.Value.ValueKind != JsonValueKind.String)
+                    string groupId = entry.Name.Trim();
+                    if (groupId.Length == 0 || entry.Value.ValueKind != JsonValueKind.String)
                     {
                         continue;
                     }
@@ -576,9 +583,9 @@ public partial class GroupDailyReportModule(
             try
             {
                 JsonObject lastReports = new();
-                foreach (KeyValuePair<long, DateTime> entry in lastReportTimes)
+                foreach (KeyValuePair<string, DateTime> entry in lastReportTimes)
                 {
-                    lastReports[entry.Key.ToString(CultureInfo.InvariantCulture)] = entry.Value.ToString("o", CultureInfo.InvariantCulture);
+                    lastReports[entry.Key] = entry.Value.ToString("o", CultureInfo.InvariantCulture);
                 }
                 Directory.CreateDirectory(Path.GetDirectoryName(scheduleStatePath)!);
                 WriteAtomicText(scheduleStatePath, new JsonObject { ["lastReports"] = lastReports }.ToJsonString());
@@ -608,8 +615,8 @@ public partial class GroupDailyReportModule(
         }
     }
 
-    // 定时群组解析：显式配置优先；两者都留空时按原版语义“留空=所有群”，从协议端取全部群
-    async Task<List<long>> ResolveScheduledGroupIds()
+    // 定时群组解析：显式配置优先；两者都留空时按原版语义“留空=所有群”，从当前通道取全部群
+    async Task<List<string>> ResolveScheduledGroupIds()
     {
         string raw = Configuration.ScheduledGroups.Trim();
         if (raw.Length == 0)
@@ -618,30 +625,34 @@ public partial class GroupDailyReportModule(
         }
         if (raw.Trim().Length > 0)
         {
-            return raw
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(text => long.TryParse(text, out long parsed) ? parsed : 0)
-                .Where(id => id > 0)
-                .ToList();
+            return SplitList(raw).Where(HasGroup).ToList();
         }
         lock (groupIdCacheLock)
         {
             if (cachedScheduledGroupIds.Count > 0 && (DateTime.Now - scheduledGroupIdsAt).TotalMinutes < 5)
             {
-                return new List<long>(cachedScheduledGroupIds);
+                return new List<string>(cachedScheduledGroupIds);
             }
         }
         try
         {
-            string response = await CallActionAsync("get_group_list", new JsonObject());
-            JsonElement data = ParseActionResponse(response, "获取群列表");
-            List<long> groupIds = new();
-            foreach (JsonElement group in data.EnumerateArray())
+            List<string> groupIds = new();
+            object? official = FindOfficialModule();
+            if (official != null)
             {
-                long id = GetNumericField(group, "group_id");
-                if (id > 0)
+                groupIds = QQOfficialBridge.ReadGroups(official).Keys.ToList();
+            }
+            else
+            {
+                string response = await CallActionAsync("get_group_list", new JsonObject());
+                JsonElement data = ParseActionResponse(response, "获取群列表");
+                foreach (JsonElement group in data.EnumerateArray())
                 {
-                    groupIds.Add(id);
+                    long id = GetNumericField(group, "group_id");
+                    if (id > 0)
+                    {
+                        groupIds.Add(id.ToString(CultureInfo.InvariantCulture));
+                    }
                 }
             }
             if (groupIds.Count > 0)
@@ -658,8 +669,40 @@ public partial class GroupDailyReportModule(
         catch (Exception listError)
         {
             logger.LogWarning("自动日报获取群列表失败：{Message}", listError.Message);
-            return new List<long>();
+            return new List<string>();
         }
+    }
+
+    // ============================================================
+    // 通道选择：QQ 官方机器人插件（Suran.QQ）或 OneBot 协议端
+    // ============================================================
+
+    bool IsOfficialChannel()
+    {
+        string mode = (Configuration?.QQChannel ?? "auto").Trim().ToLowerInvariant();
+        if (mode == "qqofficial")
+        {
+            return true;
+        }
+        if (mode == "onebot")
+        {
+            return false;
+        }
+        return ChatActivity != null && QQOfficialBridge.FindModule(ChatActivity) != null;
+    }
+
+    object? FindOfficialModule()
+    {
+        if (IsOfficialChannel() == false || ChatActivity == null)
+        {
+            return null;
+        }
+        object? module = QQOfficialBridge.FindModule(ChatActivity);
+        if (module == null && (Configuration?.QQChannel ?? "").Trim().Equals("qqofficial", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new Exception("配置指定了 QQ 官方机器人通道，但没找到已启用的 Suran.QQ（QQ 接入）插件");
+        }
+        return module;
     }
 
     // ============================================================
@@ -850,9 +893,15 @@ public partial class GroupDailyReportModule(
     [XmlFunction(FunctionMode.OneShot)]
     [Description("生成指定群的群聊日报（异步）：统计消息总数/参与人数/活跃时段/活跃用户，精选话题与金句并带人设锐评，完成后自动把日报发到群里。用户说『总结今天的群聊』『生成日报』或发『/日报』时调用")]
     public Task GenerateDailyReport(
-        [Description("QQ群号")] long groupId,
+        [Description("QQ群号或 QQ 官方机器人的 group_openid")] string groupId,
         [Description("发起请求的用户QQ号，用于冷却豁免判定，可留空")] long? operatorId = null)
     {
+        groupId = (groupId ?? "").Trim();
+        if (HasGroup(groupId) == false)
+        {
+            interactor.Poke("❌ 缺少群号");
+            return Task.CompletedTask;
+        }
         if (IsGroupAllowed(groupId) == false)
         {
             interactor.Poke("❌ 该群未启用日报功能");
@@ -880,9 +929,15 @@ public partial class GroupDailyReportModule(
     [XmlFunction(FunctionMode.OneShot, "daily_report_preview")]
     [Description("只生成日报预览、不发到群里（异步）：图片模式返回 png/html 路径，文字模式直接返回文字稿；不受冷却限制，也不更新定时记录")]
     public Task DailyReportPreview(
-        [Description("QQ群号")] long groupId,
+        [Description("QQ群号或 group_openid")] string groupId,
         [Description("自然日口径下看哪一天，格式 yyyy-MM-dd，留空=今天；滚动窗口忽略")] string day = "")
     {
+        groupId = (groupId ?? "").Trim();
+        if (HasGroup(groupId) == false)
+        {
+            interactor.Poke("❌ 缺少群号");
+            return Task.CompletedTask;
+        }
         if (IsGroupAllowed(groupId) == false)
         {
             interactor.Poke("❌ 该群未启用日报功能");
@@ -913,8 +968,9 @@ public partial class GroupDailyReportModule(
     [XmlFunction(FunctionMode.OneShot, "daily_report_status")]
     [Description("查看日报的定时与冷却状态：定时开关/时间/补发窗口/窗口口径、哪些群有发送记录、某群的冷却剩余与是否正在生成")]
     public Task DailyReportStatus(
-        [Description("QQ群号；0 = 汇总所有有记录的群")] long groupId = 0)
+        [Description("QQ群号或 group_openid；留空 = 汇总所有有记录的群")] string groupId = "")
     {
+        groupId = (groupId ?? "").Trim();
         List<string> lines = new()
         {
             "定时日报：" + (Configuration.EnableAutoReport ? "开" : "关")
@@ -939,7 +995,7 @@ public partial class GroupDailyReportModule(
         {
             lines.Add("定时排除：" + Configuration.DisabledGroups.Trim());
         }
-        if (groupId > 0)
+        if (HasGroup(groupId))
         {
             string last = lastReportTimes.TryGetValue(groupId, out DateTime sent)
                 ? sent.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
@@ -976,9 +1032,15 @@ public partial class GroupDailyReportModule(
     [XmlFunction(FunctionMode.OneShot, "daily_report_reset")]
     [Description("清掉某群的日报冷却与定时发送记录（写操作）：下一次手动/定时都能重新生成，不会触发重复补发")]
     public Task DailyReportReset(
-        [Description("QQ群号")] long groupId,
+        [Description("QQ群号或 group_openid")] string groupId,
         [Description("是否同时清掉失败重试节流，默认 true")] bool clearAttempts = true)
     {
+        groupId = (groupId ?? "").Trim();
+        if (HasGroup(groupId) == false)
+        {
+            interactor.Poke("❌ 缺少群号");
+            return Task.CompletedTask;
+        }
         bool removedSent = lastReportTimes.TryRemove(groupId, out _);
         bool removedAttempt = clearAttempts && lastAutoAttempts.TryRemove(groupId, out _);
         SaveScheduleState();
@@ -988,7 +1050,7 @@ public partial class GroupDailyReportModule(
             + "。下次可以重新生成");
         return Task.CompletedTask;
     }
-    bool CheckCooldown(long groupId, long operatorId)
+    bool CheckCooldown(string groupId, long operatorId)
     {
         if (lastReportTimes.TryGetValue(groupId, out DateTime lastTime) == false)
         {
@@ -1006,17 +1068,22 @@ public partial class GroupDailyReportModule(
         return false;
     }
 
-    bool IsGroupAllowed(long groupId)
+    static bool HasGroup(string groupId) => groupId.Length > 0 && groupId != "0";
+
+    static bool SameGroup(string left, string right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    bool IsGroupAllowed(string groupId)
     {
         string raw = Configuration.EnabledGroups.Trim();
         if (raw.Length == 0)
         {
             return true;
         }
-        return SplitList(raw).Contains(groupId.ToString(CultureInfo.InvariantCulture));
+        return SplitList(raw).Any(entry => SameGroup(entry, groupId));
     }
 
-    bool TryStartReport(long groupId, string operatorId, DateTime? reportDay = null, bool preview = false)
+    bool TryStartReport(string groupId, string operatorId, DateTime? reportDay = null, bool preview = false)
     {
         if (generatingGroups.TryAdd(groupId, 0) == false)
         {
@@ -1070,7 +1137,7 @@ public partial class GroupDailyReportModule(
         public int Count { get; set; }
     }
 
-    async Task RunReportAsync(long groupId, DateTime? reportDay = null, bool preview = false)
+    async Task RunReportAsync(string groupId, DateTime? reportDay = null, bool preview = false)
     {
         await reportGate.WaitAsync(DestroyCancellationToken);
         try
@@ -1198,8 +1265,13 @@ public partial class GroupDailyReportModule(
     // 所以每页都用 message_seq 定位最旧的那条消息，再把这条消息自己的 seq 或 message_id 发出去当下一页锚点，
     // 绝不能把两个字段的值混用。发错字段不报错，但有两种完全不同的表现（都在 SnowLuma/LLOneBot 源码里核对过）：
     // 认不出的锚点直接回空列表，被忽略的锚点回最新那一页——所以“空”和“没往更旧走”都得当成锚点失效。
-    async Task<HistoryFetchResult> CollectHistoryAsync(long groupId, DateTime? reportDay = null)
+    async Task<HistoryFetchResult> CollectHistoryAsync(string groupId, DateTime? reportDay = null)
     {
+        object? official = FindOfficialModule();
+        if (official != null)
+        {
+            return CollectOfficialHistory(official, groupId, reportDay);
+        }
         HistoryFetchResult result = new();
         string anchorField = await ResolveHistoryAnchorFieldAsync();
         int analysisDays = Math.Clamp(Configuration.AnalysisDays, 1, 30);
@@ -1376,6 +1448,59 @@ public partial class GroupDailyReportModule(
         return result;
     }
 
+    // 官方机器人没有拉历史的接口，只能读 Suran.QQ 落盘的本地消息缓存（保留 24 小时）
+    HistoryFetchResult CollectOfficialHistory(object module, string groupId, DateTime? reportDay)
+    {
+        HistoryFetchResult result = new();
+        int analysisDays = Math.Clamp(Configuration.AnalysisDays, 1, 30);
+        int maxMessages = Math.Clamp(Configuration.MaxMessages, 10, 10000);
+        bool naturalDay = IsNaturalDayWindow();
+        (DateTime windowStart, DateTime windowEnd) = HistoryWindow(DateTime.Now, analysisDays, naturalDay, reportDay);
+        List<QQOfficialBridge.OfficialMessage> cached = QQOfficialBridge.ReadMessages(module, groupId);
+        Dictionary<string, ChatMessageRecord> byKey = new();
+        foreach (QQOfficialBridge.OfficialMessage message in cached)
+        {
+            result.RawItemCount++;
+            if (message.Time < windowStart)
+            {
+                result.WindowCut = true;
+                continue;
+            }
+            if (naturalDay && message.Time >= windowEnd)
+            {
+                continue;
+            }
+            string text = message.Text.Trim();
+            long userId = QQOfficialBridge.StableId(message.SenderId);
+            long messageKey = QQOfficialBridge.StableId(message.MessageId + "|" + message.SenderId + "|"
+                + message.Time.ToString("o", CultureInfo.InvariantCulture));
+            ChatMessageRecord record = new()
+            {
+                Time = new DateTimeOffset(message.Time).ToUnixTimeSeconds(),
+                UserId = userId,
+                Nickname = message.SenderName.Length > 0
+                    ? message.SenderName
+                    : userId.ToString(CultureInfo.InvariantCulture),
+                Text = text,
+                Key = "o:" + messageKey.ToString(CultureInfo.InvariantCulture),
+                HasText = text.Length > 0
+            };
+            byKey[record.Key] = record;
+        }
+        result.Pages = 1;
+        result.Messages = byKey.Values
+            .OrderByDescending(record => record.Time)
+            .Take(maxMessages)
+            .ToList();
+        result.Diagnosis = "QQ 官方机器人（Suran.QQ）本地消息缓存 " + cached.Count + " 条，取用 " + result.Messages.Count + " 条";
+        if (result.Messages.Count == 0)
+        {
+            result.Diagnosis += "——官方机器人没有历史消息接口，只能统计 Suran.QQ 在线期间收到的群消息（保留 24 小时）";
+            logger.LogDebug("[日报] 群 {GroupId} 未取到可用历史消息：{Diagnosis}", groupId, result.Diagnosis);
+        }
+        return result;
+    }
+
     bool IsNaturalDayWindow()
     {
         string mode = Configuration.AnalysisWindowMode.Trim().ToLowerInvariant();
@@ -1394,7 +1519,7 @@ public partial class GroupDailyReportModule(
         return (day.AddDays(-(clampedDays - 1)), day.AddDays(1));
     }
 
-    async Task<List<JsonElement>> FetchHistoryPageWithRetryAsync(long groupId, long? anchor, string anchorField)
+    async Task<List<JsonElement>> FetchHistoryPageWithRetryAsync(string groupId, long? anchor, string anchorField)
     {
         Exception lastError = null;
         for (int attempt = 0; attempt < 2; attempt++)
@@ -1419,7 +1544,7 @@ public partial class GroupDailyReportModule(
         throw lastError ?? new Exception("获取群消息历史失败");
     }
 
-    async Task<List<JsonElement>> FetchHistoryPageAsync(long groupId, long? anchor, string anchorField)
+    async Task<List<JsonElement>> FetchHistoryPageAsync(string groupId, long? anchor, string anchorField)
     {
         JsonObject parameters = new()
         {

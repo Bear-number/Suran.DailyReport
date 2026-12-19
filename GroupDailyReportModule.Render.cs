@@ -77,7 +77,7 @@ public partial class GroupDailyReportModule
         throw lastError ?? new Exception("语言模型调用失败");
     }
 
-    async Task<AnalysisResult> AnalyzeWithLLMAsync(long groupId, List<ChatMessageRecord> messages)
+    async Task<AnalysisResult> AnalyzeWithLLMAsync(string groupId, List<ChatMessageRecord> messages)
     {
         AnalysisResult result = new();
         // 纯图片/表情消息计入统计，但不进提示词；没有文字就没法总结
@@ -451,7 +451,7 @@ public partial class GroupDailyReportModule
 
     sealed record RenderedReport(bool Ok, string HtmlPath, string ImagePath, string Error);
 
-    async Task<bool> RenderAndSendImageAsync(long groupId, string groupName, int totalMessages, int participants,
+    async Task<bool> RenderAndSendImageAsync(string groupId, string groupName, int totalMessages, int participants,
         string activeRange, List<UserStat> topUsers, AnalysisResult analysis, string botName,
         DateTime windowStart, DateTime windowEnd, Dictionary<long, string> userNames)
     {
@@ -474,7 +474,7 @@ public partial class GroupDailyReportModule
         }
     }
 
-    async Task<RenderedReport> RenderImageReportAsync(long groupId, string groupName, int totalMessages, int participants,
+    async Task<RenderedReport> RenderImageReportAsync(string groupId, string groupName, int totalMessages, int participants,
         string activeRange, List<UserStat> topUsers, AnalysisResult analysis, string botName,
         DateTime windowStart, DateTime windowEnd, Dictionary<long, string> userNames)
     {
@@ -742,8 +742,14 @@ public partial class GroupDailyReportModule
     // 本地图片段三端支持度不一样：NapCat 与 LLOneBot 走 url→file 顺序（不给 url 时才读 file），
     // SnowLuma 偏好在本地能直接加载的 file，但它对 Windows 盘符路径的解析没有公开保证。
     // 所以 file:/// 失败时同一张图改走 base64://（三端都支持），再失败才降级成文字日报。
-    async Task SendReportImageAsync(long groupId, string imagePath)
+    async Task SendReportImageAsync(string groupId, string imagePath)
     {
+        object? official = FindOfficialModule();
+        if (official != null)
+        {
+            await QQOfficialBridge.SendImageAsync(official, groupId, imagePath);
+            return;
+        }
         try
         {
             await SendImageSegmentAsync(groupId, "file:///" + imagePath.Replace('\\', '/'));
@@ -769,7 +775,7 @@ public partial class GroupDailyReportModule
         await SendImageSegmentAsync(groupId, "base64://" + base64Image);
     }
 
-    async Task SendImageSegmentAsync(long groupId, string fileReference)
+    async Task SendImageSegmentAsync(string groupId, string fileReference)
     {
         JsonObject imageSegment = new()
         {
@@ -925,7 +931,7 @@ public partial class GroupDailyReportModule
 
     async Task<string> BuildHtml(string groupName, int totalMessages, int participants, string activeRange,
         List<UserStat> topUsers, AnalysisResult analysis, string botName,
-        DateTime windowStart, DateTime windowEnd, string theme, long groupId, Dictionary<long, string> userNames)
+        DateTime windowStart, DateTime windowEnd, string theme, string groupId, Dictionary<long, string> userNames)
     {
         string themeName = theme switch
         {
@@ -1161,6 +1167,11 @@ public partial class GroupDailyReportModule
 
     async Task<string> LoadAvatarDataUriAsync(long userId)
     {
+        // 官方机器人场景里用户标识是 openid，按 QQ 号查 qlogo 会拿到错的头像，直接留首字占位
+        if (IsOfficialChannel())
+        {
+            return "";
+        }
         try
         {
             return await LoadCachedAvatarAsync(
@@ -1173,13 +1184,18 @@ public partial class GroupDailyReportModule
         }
     }
 
-    async Task<string> LoadGroupAvatarDataUriAsync(long groupId)
+    async Task<string> LoadGroupAvatarDataUriAsync(string groupId)
     {
+        // 官方机器人的群标识是 group_openid，查不到 qlogo 头像，用首字占位
+        if (long.TryParse(groupId, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) == false)
+        {
+            return "";
+        }
         try
         {
             return await LoadCachedAvatarAsync(
                 "https://p.qlogo.cn/gh/" + groupId + "/" + groupId + "/0/",
-                "group_" + groupId.ToString(CultureInfo.InvariantCulture));
+                "group_" + groupId);
         }
         catch
         {
@@ -1292,7 +1308,7 @@ public partial class GroupDailyReportModule
     }
 
 
-    async Task<string> GetGroupNameAsync(long groupId)
+    async Task<string> GetGroupNameAsync(string groupId)
     {
         if (groupNameCache.TryGetValue(groupId, out (string Name, DateTime At) cached)
             && (DateTime.Now - cached.At).TotalMinutes < 10)
@@ -1301,20 +1317,31 @@ public partial class GroupDailyReportModule
         }
         try
         {
+            object? official = FindOfficialModule();
+            if (official != null)
+            {
+                string officialName = QQOfficialBridge.ReadGroupName(official, groupId);
+                if (officialName.Length == 0)
+                {
+                    return groupId;
+                }
+                groupNameCache[groupId] = (officialName, DateTime.Now);
+                return officialName;
+            }
             JsonObject parameters = new() { ["group_id"] = groupId };
             string response = await CallActionAsync("get_group_info", parameters);
             JsonElement data = ParseActionResponse(response, "获取群信息");
             string groupName = GetStringField(data, "group_name");
             if (groupName.Length == 0)
             {
-                return groupId.ToString();
+                return groupId;
             }
             groupNameCache[groupId] = (groupName, DateTime.Now);
             return groupName;
         }
         catch
         {
-            return groupId.ToString();
+            return groupId;
         }
     }
 
@@ -1324,6 +1351,11 @@ public partial class GroupDailyReportModule
         if (cachedBotNickname.Length > 0 && cachedBotId > 0)
         {
             return cachedBotNickname;
+        }
+        if (IsOfficialChannel())
+        {
+            // 官方机器人接口不返回登录昵称，用配置里的署名，没填就用默认
+            return cachedBotNickname.Length > 0 ? cachedBotNickname : "AI";
         }
         try
         {
@@ -1409,8 +1441,14 @@ public partial class GroupDailyReportModule
         }
     }
 
-    async Task SendGroupTextAsync(long groupId, string text)
+    async Task SendGroupTextAsync(string groupId, string text)
     {
+        object? official = FindOfficialModule();
+        if (official != null)
+        {
+            await QQOfficialBridge.SendTextAsync(official, groupId, text);
+            return;
+        }
         JsonObject messageSegment = new()
         {
             ["type"] = "text",
