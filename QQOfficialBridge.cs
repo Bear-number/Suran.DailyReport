@@ -13,18 +13,11 @@ namespace Suran.DailyReport;
 
 /// <summary>
 /// 反射调用宿主里已加载的 Suran.QQ（QQ 接入 / 官方机器人插件）：发群文本、发群图片、读通讯录与消息缓存。
-/// 不声明对 Suran.QQ 的依赖；插件没装或没启用时返回 null，调用方退回 OneBot 协议端。
+/// 只按类型名在当前角色的实例里找，不加载 Suran.QQ 程序集、不缓存 Type，重载 Suran.QQ 不会连带卸载本插件。
 /// </summary>
 static class QQOfficialBridge
 {
     const string ModuleTypeName = "Suran.QQ.QQModule";
-
-    static Type? moduleType;
-    static PropertyInfo? configurationProperty;
-    static PropertyInfo? dataFolderProperty;
-    static MethodInfo? sendTextMethod;
-    static MethodInfo? sendMediaMethod;
-    static bool probed;
 
     public sealed record OfficialMessage(string MessageId, string SenderId, string SenderName, string Text, DateTime Time);
 
@@ -35,57 +28,23 @@ static class QQOfficialBridge
         {
             return null;
         }
-        try
+        foreach (object instance in activity.Container.Instances)
         {
-            if (!probed)
+            if (instance.GetType().FullName == ModuleTypeName)
             {
-                moduleType = Type.GetType(ModuleTypeName + ", Suran.QQ", throwOnError: false);
-                if (moduleType == null)
-                {
-                    foreach (object instance in activity.Container.Instances)
-                    {
-                        Type type = instance.GetType();
-                        if (type.FullName == ModuleTypeName)
-                        {
-                            moduleType = type;
-                            break;
-                        }
-                    }
-                }
-                if (moduleType != null)
-                {
-                    configurationProperty = moduleType.GetProperty("Configuration", BindingFlags.Public | BindingFlags.Instance);
-                    sendTextMethod = moduleType.GetMethod("QQSendText", BindingFlags.Public | BindingFlags.Instance);
-                    sendMediaMethod = moduleType.GetMethod("QQSendMedia", BindingFlags.Public | BindingFlags.Instance);
-                    Type? configType = configurationProperty?.PropertyType;
-                    dataFolderProperty = configType?.GetProperty("DataFolder", BindingFlags.Public | BindingFlags.Instance);
-                }
-                probed = true;
+                return instance;
             }
-            if (moduleType == null || sendTextMethod == null || sendMediaMethod == null)
-            {
-                return null;
-            }
-            foreach (object instance in activity.Container.Instances)
-            {
-                if (moduleType.IsInstanceOfType(instance))
-                {
-                    return instance;
-                }
-            }
-        }
-        catch (Exception)
-        {
-            // 反射失败一律当作没有官方机器人插件，调用方走 OneBot
         }
         return null;
     }
 
     public static async Task SendTextAsync(object module, string groupOpenId, string text)
     {
+        MethodInfo method = module.GetType().GetMethod("QQSendText", BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("Suran.QQ 没有 QQSendText 方法");
         try
         {
-            Task task = (Task)sendTextMethod!.Invoke(module, new object?[]
+            Task task = (Task)method.Invoke(module, new object?[]
             {
                 groupOpenId, text, "group", "", "", "", "", "", "", false
             })!;
@@ -99,9 +58,11 @@ static class QQOfficialBridge
 
     public static async Task SendImageAsync(object module, string groupOpenId, string imagePath)
     {
+        MethodInfo method = module.GetType().GetMethod("QQSendMedia", BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("Suran.QQ 没有 QQSendMedia 方法");
         try
         {
-            Task task = (Task)sendMediaMethod!.Invoke(module, new object?[]
+            Task task = (Task)method.Invoke(module, new object?[]
             {
                 groupOpenId, "image", imagePath, "", "group"
             })!;
@@ -114,10 +75,10 @@ static class QQOfficialBridge
     }
 
     /// <summary>Suran.QQ 的数据目录（默认 Storage/QQOfficial），下面有 identities.json 与 messages/。</summary>
-    public static string DataFolderPath(object module)
+    static string DataFolderPath(object module)
     {
-        object? config = configurationProperty?.GetValue(module);
-        string folder = dataFolderProperty?.GetValue(config) as string ?? "";
+        object? config = module.GetType().GetProperty("Configuration", BindingFlags.Public | BindingFlags.Instance)?.GetValue(module);
+        string folder = config?.GetType().GetProperty("DataFolder", BindingFlags.Public | BindingFlags.Instance)?.GetValue(config) as string ?? "";
         return Path.Combine(AlifePath.StorageFolderPath, folder.Trim().Length > 0 ? folder.Trim() : "QQOfficial");
     }
 
