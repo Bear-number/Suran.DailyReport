@@ -74,6 +74,25 @@ static class QQOfficialBridge
         }
     }
 
+    /// <summary>机器人自己的昵称。</summary>
+    public static string ReadBotNickname(object module)
+    {
+        return module.GetType().GetProperty("BotNickname", BindingFlags.Public | BindingFlags.Instance)?.GetValue(module) as string ?? "";
+    }
+
+    /// <summary>机器人自己的头像地址。</summary>
+    public static string ReadBotAvatarUrl(object module)
+    {
+        return module.GetType().GetProperty("BotAvatarUrl", BindingFlags.Public | BindingFlags.Instance)?.GetValue(module) as string ?? "";
+    }
+
+    /// <summary>按用户 openid 拼官方头像地址。</summary>
+    public static string ReadUserAvatarUrl(object module, string openId)
+    {
+        MethodInfo? method = module.GetType().GetMethod("QQAvatarUrl", BindingFlags.Public | BindingFlags.Instance);
+        return method?.Invoke(module, new object?[] { openId }) as string ?? "";
+    }
+
     /// <summary>Suran.QQ 的数据目录（默认 Storage/QQOfficial），下面有 identities.json 与 messages/。</summary>
     static string DataFolderPath(object module)
     {

@@ -1167,15 +1167,26 @@ public partial class GroupDailyReportModule
 
     async Task<string> LoadAvatarDataUriAsync(long userId)
     {
-        // 官方机器人场景里用户标识是 openid，按 QQ 号查 qlogo 会拿到错的头像，直接留首字占位
+        string url;
+        string cacheBaseName;
         if (IsOfficialChannel())
         {
-            return "";
+            // 官方通道的标识是 openid，按官方头像地址拼，不再查 qlogo
+            url = officialAvatarUrls.GetValueOrDefault(userId, "");
+            if (url.Length == 0)
+            {
+                return "";
+            }
+            cacheBaseName = "official_" + userId.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            url = "https://q.qlogo.cn/g?b=qq&nk=" + userId + "&s=100";
+            cacheBaseName = userId.ToString(CultureInfo.InvariantCulture);
         }
         try
         {
-            return await LoadCachedAvatarAsync(
-                "https://q.qlogo.cn/g?b=qq&nk=" + userId + "&s=100", userId.ToString(CultureInfo.InvariantCulture));
+            return await LoadCachedAvatarAsync(url, cacheBaseName);
         }
         catch (Exception avatarError)
         {
@@ -1354,7 +1365,16 @@ public partial class GroupDailyReportModule
         }
         if (IsOfficialChannel())
         {
-            // 官方机器人接口不返回登录昵称，用配置里的署名，没填就用默认
+            // 官方接口不返回登录 QQ 号：昵称取 Suran.QQ 从 /users/@me 拿到的机器人名，没配署名时用它
+            if (cachedBotNickname.Length == 0)
+            {
+                object? official = FindOfficialModule();
+                string officialName = official != null ? QQOfficialBridge.ReadBotNickname(official) : "";
+                if (officialName.Length > 0)
+                {
+                    cachedBotNickname = officialName;
+                }
+            }
             return cachedBotNickname.Length > 0 ? cachedBotNickname : "AI";
         }
         try
@@ -1423,6 +1443,16 @@ public partial class GroupDailyReportModule
     {
         try
         {
+            if (IsOfficialChannel())
+            {
+                object? official = FindOfficialModule();
+                string officialAvatar = official != null ? QQOfficialBridge.ReadBotAvatarUrl(official) : "";
+                if (officialAvatar.Length == 0)
+                {
+                    return "";
+                }
+                return await LoadCachedAvatarAsync(officialAvatar, "bot_official");
+            }
             if (cachedBotId == 0)
             {
                 await ResolveBotNicknameAsync();

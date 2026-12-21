@@ -328,6 +328,8 @@ public partial class GroupDailyReportModule(
     bool warnedBadBrowser;
     string cachedBotNickname = "";
     long cachedBotId = 0;
+    // 官方通道用 openid 头像地址，按折出来的 StableId 记一份供渲染查
+    readonly ConcurrentDictionary<long, string> officialAvatarUrls = new();
     // 头像并发预取用：同一个缓存文件只让一个任务写，整体最多 6 张同时在途
     readonly ConcurrentDictionary<string, SemaphoreSlim> avatarLocks = new();
     readonly SemaphoreSlim avatarGate = new(6, 6);
@@ -1472,6 +1474,14 @@ public partial class GroupDailyReportModule(
             }
             string text = message.Text.Trim();
             long userId = QQOfficialBridge.StableId(message.SenderId);
+            if (message.SenderId.Length > 0 && officialAvatarUrls.ContainsKey(userId) == false)
+            {
+                string avatarUrl = QQOfficialBridge.ReadUserAvatarUrl(module, message.SenderId);
+                if (avatarUrl.Length > 0)
+                {
+                    officialAvatarUrls[userId] = avatarUrl;
+                }
+            }
             long messageKey = QQOfficialBridge.StableId(message.MessageId + "|" + message.SenderId + "|"
                 + message.Time.ToString("o", CultureInfo.InvariantCulture));
             ChatMessageRecord record = new()
