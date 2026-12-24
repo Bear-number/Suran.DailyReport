@@ -44,10 +44,10 @@ static class QQOfficialBridge
             ?? throw new InvalidOperationException("Suran.QQ 没有 QQSendText 方法");
         try
         {
-            Task task = (Task)method.Invoke(module, new object?[]
-            {
+            Task task = (Task)InvokeWithOptional(method, module,
+            [
                 groupOpenId, text, "group", "", "", "", "", "", "", false
-            })!;
+            ])!;
             await task;
         }
         catch (TargetInvocationException invocationError) when (invocationError.InnerException != null)
@@ -62,16 +62,30 @@ static class QQOfficialBridge
             ?? throw new InvalidOperationException("Suran.QQ 没有 QQSendMedia 方法");
         try
         {
-            Task task = (Task)method.Invoke(module, new object?[]
-            {
+            Task task = (Task)InvokeWithOptional(method, module,
+            [
                 groupOpenId, "image", imagePath, "", "group"
-            })!;
+            ])!;
             await task;
         }
         catch (TargetInvocationException invocationError) when (invocationError.InnerException != null)
         {
             throw invocationError.InnerException;
         }
+    }
+
+    /// <summary>反射调用时没传的参数按方法默认值补齐（Invoke 不会自动填可选参数）。</summary>
+    static object? InvokeWithOptional(MethodInfo method, object target, object?[] provided)
+    {
+        ParameterInfo[] parameters = method.GetParameters();
+        object?[] arguments = new object?[parameters.Length];
+        for (int index = 0; index < parameters.Length; index++)
+        {
+            arguments[index] = index < provided.Length
+                ? provided[index]
+                : parameters[index].HasDefaultValue ? parameters[index].DefaultValue : Type.Missing;
+        }
+        return method.Invoke(target, arguments);
     }
 
     /// <summary>机器人自己的昵称。</summary>
