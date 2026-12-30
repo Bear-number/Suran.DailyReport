@@ -120,12 +120,7 @@ public partial class GroupDailyReportModule
             .ToDictionary(group => group.Key, group => group.First().UserId);
 
         // 话题/金句可关掉（0 = 不展示）；锐评关闭时不进提示词、不占输出
-        int minTopics = Math.Clamp(Configuration.MinTopics, 0, 10);
-        int maxTopics = Math.Clamp(Configuration.MaxTopics, 0, 20);
-        if (maxTopics > 0 && maxTopics < minTopics)
-        {
-            maxTopics = minTopics;
-        }
+        (int minTopics, int maxTopics) = ClampTopicRange();
         int quoteCount = Math.Clamp(Configuration.QuoteCount, 0, 10);
         bool includeComment = Configuration.EnableComment;
         string personaStyle = PersonaStyle.Combine(ExtractPersonaStyle(), Configuration.CommentStyle);
@@ -493,34 +488,13 @@ public partial class GroupDailyReportModule
         string imagePath = Path.Combine(reportDirectory, groupId + "_" + timestamp + ".png");
         await File.WriteAllTextAsync(htmlPath, html, Encoding.UTF8);
 
-        // 高度按文字换行逐段估算并放宽：无头截图只截视口，估矮了内容会被切掉；富余交给裁图，所以宁可估高。
-        // 模板整体 zoom 1.18（所有字号一起放大），故每行的字符数按变窄的逻辑行宽重算、每行高度乘回去
-        int estimatedHeight = 550;
-        foreach (ReportTopic topic in analysis.Topics)
-        {
-            estimatedHeight += 56 + (int)Math.Ceiling(topic.Summary.Length / 40.0) * 24;
-            if (topic.Comment.Length > 0)
-            {
-                estimatedHeight += (int)Math.Ceiling(topic.Comment.Length / 37.0) * 21 + 7;
-            }
-        }
-        estimatedHeight += topUsers.Count * 52 + 70;
-        int quoteSlot = 0;
-        foreach (ReportQuote quote in analysis.Quotes)
-        {
-            quoteSlot++;
-            estimatedHeight += 62 + (int)Math.Ceiling(quote.Text.Length / 32.0) * 25;
-            if (quoteSlot == 1 && quote.Reason.Length > 0)
-            {
-                estimatedHeight += (int)Math.Ceiling(quote.Reason.Length / 34.0) * 21 + 7;
-            }
-        }
-        if (Configuration.EnableComment)
-        {
-            estimatedHeight += 105 + (int)Math.Ceiling(analysis.Comment.Length / 35.0) * 26;
-        }
-        estimatedHeight = (int)(estimatedHeight * 1.2) + 160;
-        string windowSize = "--window-size=760," + Math.Clamp(estimatedHeight, 1000, 6000) + " ";
+        // 无头截图只截视口：按配置上限给一个保守高度（不随模板字号/换行变化），富余交给 CropBottomBlank 裁掉；
+        // 固定 6000 在话题/用户/金句都配满时会截断（实测内容可到 8000+）
+        int heightTopics = Math.Clamp(Configuration.MaxTopics, 0, 20);
+        int heightUsers = Math.Clamp(Configuration.TopUserCount, 0, 30);
+        int heightQuotes = Math.Clamp(Configuration.QuoteCount, 0, 10);
+        int estimatedHeight = 1800 + heightTopics * 220 + heightUsers * 70 + heightQuotes * 250;
+        string windowSize = "--window-size=760," + Math.Clamp(estimatedHeight, 2000, 12000) + " ";
         string pageUrl = new Uri(htmlPath).AbsoluteUri;
         // 独立且唯一的 user-data-dir：避免 Edge/Chrome 因已有实例或策略拒绝无头启动。
         // 固定目录在多群并发/连续生成时会互相踩锁，按「群号+时间戳」分开放，用完就清
@@ -739,6 +713,32 @@ public partial class GroupDailyReportModule
         }
     }
 
+    // 头像缓存 3 天过期，过期文件删掉，避免长期积累
+    void PruneAvatarFiles()
+    {
+        try
+        {
+            foreach (string file in Directory.GetFiles(avatarDirectory))
+            {
+                try
+                {
+                    if ((DateTime.Now - File.GetLastWriteTime(file)).TotalDays > 3)
+                    {
+                        File.Delete(file);
+                    }
+                }
+                catch
+                {
+                    // 文件被占用就下次再删
+                }
+            }
+        }
+        catch (Exception pruneError)
+        {
+            logger.LogWarning("清理日报头像缓存失败：{Message}", pruneError.Message);
+        }
+    }
+
     // 本地图片段三端支持度不一样：NapCat 与 LLOneBot 走 url→file 顺序（不给 url 时才读 file），
     // SnowLuma 偏好在本地能直接加载的 file，但它对 Windows 盘符路径的解析没有公开保证。
     // 所以 file:/// 失败时同一张图改走 base64://（三端都支持），再失败才降级成文字日报。
@@ -942,12 +942,7 @@ public partial class GroupDailyReportModule
             _ => "暖黄手账"
         };
 
-        int minTopics = Math.Clamp(Configuration.MinTopics, 0, 10);
-        int maxTopics = Math.Clamp(Configuration.MaxTopics, 0, 20);
-        if (maxTopics > 0 && maxTopics < minTopics)
-        {
-            maxTopics = minTopics;
-        }
+        (int minTopics, int maxTopics) = ClampTopicRange();
 
         // 头像按用户去重后并发预取：话题、金句、活跃用户最多二十来个，
         // 串行拉冷缓存会把一张日报拖上几分钟
@@ -1008,7 +1003,8 @@ public partial class GroupDailyReportModule
             {
                 string avatarDataUri = avatarMap.GetValueOrDefault(user.UserId, "");
                 string displayName = user.Nickname.Length > 0 ? user.Nickname : user.UserId.ToString();
-                usersBuilder.Append("<div class=\"user-row\"><div class=\"rank\">").Append(index + 1)
+                usersBuilder.Append("<div class=\"user-row\"><div class=\"rank").Append(index < 3 ? " top" : "")
+                    .Append("\">").Append(index + 1)
                     .Append("</div>").Append(AvatarMarkup(avatarDataUri, displayName, "u-avatar"))
                     .Append("<div class=\"u-name\">").Append(EscapeHtml(displayName))
                     .Append("</div><div class=\"u-count\">").Append(user.Count).Append(" 条</div></div>");
@@ -1057,13 +1053,10 @@ public partial class GroupDailyReportModule
                 + quotesBuilder + "</div>";
         }
 
-        string dateRange = windowStart.Date == windowEnd.Date
-            ? windowStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-            : windowStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " ~ "
-                + windowEnd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        string dateRange = BuildDateRange(windowStart, windowEnd);
         string commentText = analysis.Comment.Length > 0 ? analysis.Comment : "今天挑不出一件值得吐槽的事。";
         string commentCard = Configuration.EnableComment
-            ? "<div class=\"card\"><div class=\"section-title\">🤖 " + EscapeHtml(botName) + " 锐评</div>"
+            ? "<div class=\"card comment-card\"><div class=\"section-title\">🤖 " + EscapeHtml(botName) + " 锐评</div>"
                 + "<div class=\"comment-row\">" + AvatarMarkup(botAvatar, botName, "c-avatar")
                 + "<div class=\"comment\">" + EscapeHtml(commentText) + "</div></div></div>"
             : "";
@@ -1073,7 +1066,7 @@ public partial class GroupDailyReportModule
             .Replace("__GROUP_NAME__", EscapeHtml(groupName))
             .Replace("__DATE_RANGE__", EscapeHtml(dateRange))
             .Replace("__THEME_NAME__", themeName)
-            .Replace("__GROUP_AVATAR__", groupAvatar)
+            .Replace("__GROUP_AVATAR__", AvatarMarkup(groupAvatar, groupName, "stamp"))
             .Replace("__TOTAL__", totalMessages.ToString(CultureInfo.InvariantCulture) + "/♾️")
             .Replace("__PARTICIPANTS__", participants.ToString(CultureInfo.InvariantCulture))
             .Replace("__ACTIVE_RANGE__", activeRange)
@@ -1099,19 +1092,11 @@ public partial class GroupDailyReportModule
     {
         StringBuilder builder = new();
         builder.AppendLine("══════ " + groupName + " 群聊日报 ══════");
-        string dateRange = windowStart.Date == windowEnd.Date
-            ? windowStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-            : windowStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " ~ "
-                + windowEnd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        string dateRange = BuildDateRange(windowStart, windowEnd);
         builder.AppendLine("📅 " + dateRange);
         builder.AppendLine("💬 消息总数：" + totalMessages + "/♾️ | 👥 参与人数：" + participants
             + " | ⏰ 最活跃：" + activeRange);
-        int minTopics = Math.Clamp(Configuration.MinTopics, 0, 10);
-        int maxTopics = Math.Clamp(Configuration.MaxTopics, 0, 20);
-        if (maxTopics > 0 && maxTopics < minTopics)
-        {
-            maxTopics = minTopics;
-        }
+        (int minTopics, int maxTopics) = ClampTopicRange();
         int placeholderTopics = Math.Max(minTopics - analysis.Topics.Count, 0);
         if (maxTopics > 0 && (analysis.Topics.Count > 0 || placeholderTopics > 0))
         {
@@ -1146,7 +1131,9 @@ public partial class GroupDailyReportModule
             }
             foreach (ReportQuote quote in analysis.Quotes)
             {
-                builder.AppendLine("  「" + quote.Text + "」—— " + quote.Who + "（" + quote.Reason + "）");
+                builder.AppendLine("  「" + quote.Text + "」"
+                    + (quote.Who.Length > 0 ? "—— " + quote.Who : "")
+                    + (quote.Reason.Length > 0 ? "（" + quote.Reason + "）" : ""));
             }
         }
         if (Configuration.EnableComment)
@@ -1505,6 +1492,25 @@ public partial class GroupDailyReportModule
         {
             logger.LogInformation("[日报] 🔍 {Message}", message);
         }
+    }
+
+    (int Min, int Max) ClampTopicRange()
+    {
+        int minTopics = Math.Clamp(Configuration.MinTopics, 0, 10);
+        int maxTopics = Math.Clamp(Configuration.MaxTopics, 0, 20);
+        if (maxTopics > 0 && maxTopics < minTopics)
+        {
+            maxTopics = minTopics;
+        }
+        return (minTopics, maxTopics);
+    }
+
+    static string BuildDateRange(DateTime windowStart, DateTime windowEnd)
+    {
+        return windowStart.Date == windowEnd.Date
+            ? windowStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : windowStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " ~ "
+                + windowEnd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     }
 
     static List<string> SplitList(string raw)

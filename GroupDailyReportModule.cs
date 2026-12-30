@@ -33,16 +33,16 @@ public class DailyReportConfig
     /// <summary>界面主题：pink = 粉色（默认），dark = 黑夜。</summary>
     public string UiTheme { get; set; } = "pink";
     [DisplayName("运行·功能文档常驻")]
-    [Description("开：功能说明常驻系统提示词，模型随时看得到工具；关：隐式加载省 token，模型先输出入口标签再读文档。日报多是用户明确要求或定时触发，默认关")]
+    [Description("开：功能说明常驻提示词；关：按需加载")]
     public bool DocumentAlwaysResident { get; set; } = false;
 
     // ---- 基础设置 ----
     [DisplayName("基础·协议端地址")]
-    [Description("留空 = 自动跟随「QQ 聊天」插件的配置（推荐）。填了就用这里的，例如 ws://127.0.0.1:3001")]
+    [Description("协议端地址，留空跟随「QQ 聊天」插件配置")]
     public string OneBotWsUrl { get; set; } = "";
 
     [DisplayName("基础·访问令牌")]
-    [Description("与协议端配置的 token 一致。留空 = 跟随「QQ 聊天」插件。填了地址却没填这里，协议端一开 token 就会连不上")]
+    [Description("访问令牌，留空跟随「QQ 聊天」插件配置")]
     public string OneBotToken { get; set; } = "";
 
     [DisplayName("基础·协议端类型")]
@@ -79,11 +79,11 @@ public class DailyReportConfig
     public int AnalysisDays { get; set; } = 1;
 
     [DisplayName("分析·单次最大分析消息数")]
-    [Description("最多拉取的消息条数，防止消耗过大")]
+    [Description("最多拉取的消息条数")]
     public int MaxMessages { get; set; } = 1000;
 
     [DisplayName("分析·提示词字符预算")]
-    [Description("群聊记录拼进提示词的最大字符数；超出时优先丢最老的消息，防止上下文超限被模型拒答")]
+    [Description("群聊记录拼进提示词的最大字符数")]
     public int PromptMaxChars { get; set; } = 20000;
 
     [DisplayName("分析·最小消息数阈值")]
@@ -99,7 +99,7 @@ public class DailyReportConfig
     public string AutoReportTime { get; set; } = "23:59";
 
     [DisplayName("分析·定时补发窗口(分钟)")]
-    [Description("到点没发成（进程重启、模型失败）时，在这个窗口内继续补发；超过窗口就等下一次定时。0 = 只在到点那一刻发")]
+    [Description("到点没发成时的补发窗口，0 = 只在到点那一刻发")]
     public int AutoReportCatchUpMinutes { get; set; } = 180;
 
     [DisplayName("分析·活跃时段窗口(分钟)")]
@@ -116,7 +116,7 @@ public class DailyReportConfig
     public bool EnableComment { get; set; } = true;
 
     [DisplayName("内容·启用锐评改写")]
-    [Description("总评写成「一半人…另一半人…」这类模板时，再调一次模型改写；关掉则保留原句，省一次调用")]
+    [Description("总评出现模板句式时再调一次模型改写")]
     public bool EnableCommentRewrite { get; set; } = true;
 
     [DisplayName("内容·锐评读角色人设")]
@@ -157,7 +157,7 @@ public class DailyReportConfig
     public double CooldownHours { get; set; } = 4;
 
     [DisplayName("权限·白名单用户")]
-    [Description("QQ号英文逗号分隔，不受冷却限制（受豁免开关控制）")]
+    [Description("QQ号英文逗号分隔，免冷却（受豁免开关控制），可重置日报记录")]
     public string WhitelistUsers { get; set; } = "";
 
     [DisplayName("权限·白名单豁免冷却")]
@@ -174,7 +174,7 @@ public class DailyReportConfig
     public string Theme { get; set; } = "warm";
 
     [DisplayName("输出·裁掉图片底部空白")]
-    [Description("无头浏览器只能按窗口高度截图，估算富余会变成图底部的空白。开着会在截图后从下往上找到最后一行有内容的像素并裁掉多余部分；裁失败就用原图，不影响发送")]
+    [Description("裁掉图片底部多余空白")]
     public bool CropBottomBlank { get; set; } = true;
 
     [DisplayName("输出·浏览器可执行文件")]
@@ -182,7 +182,7 @@ public class DailyReportConfig
     public string BrowserPath { get; set; } = "";
 
     [DisplayName("输出·保留最近几份日报文件")]
-    [Description("每次生成都往存储目录写一份 .html 与 .png。这里是最多保留的「份数」（一份=同批的 html+png），超出的按时间老的删；0=不清理")]
+    [Description("最多保留的日报份数（html+png 各一份），0=不清理")]
     public int ReportKeepCount { get; set; } = 30;
 }
 
@@ -353,9 +353,9 @@ public partial class GroupDailyReportModule(
     {
         XmlHandler handler = new(this)
         {
-            Description = "要出群聊日报时用：统计消息总数、参与人数、活跃时段和活跃用户，挑热门话题与金句，按人设锐评，发成图到群里。",
+            Description = "发群聊日报、总结今天的群聊、/日报时用。",
             Explanation = "用户说『总结一下今天的群聊』『生成日报』或发送『/日报』时调用 GenerateDailyReport。生成是异步的：先返回已开始，完成后日报自动发到群里。同一群有冷却时间（配置控制），消息太少会提示不足。"
-                + "只想看效果不发群用 daily_report_preview（返回图片/HTML 路径）；查定时与冷却用 daily_report_status；要重发先 daily_report_reset。"
+                + "只想看效果不发群用 daily_report_preview（返回图片/HTML 路径）；查定时与冷却用 daily_report_status；要重发先 daily_report_reset（仅白名单用户）。"
         };
         functionCaller.RegisterHandler(handler,
             (Configuration?.DocumentAlwaysResident ?? false) ? DocumentMode.Explicit : DocumentMode.Implicit,
@@ -373,6 +373,7 @@ public partial class GroupDailyReportModule(
         scheduleStatePath = ScheduleStateFilePath(AlifePath.StorageFolderPath, Character.StorageKey);
         LoadScheduleState();
         PruneReportFiles();
+        PruneAvatarFiles();
         cachedBotNickname = Configuration.BotNickname.Trim();
         ValidateConfiguration();
         if (IsOfficialChannel() == false)
@@ -518,7 +519,7 @@ public partial class GroupDailyReportModule(
                 continue;
             }
             // 定时不走调用冷却：冷却管的是手动刷屏；上面已经保证每个时间点只发一次
-            if (TryStartReport(groupId, "system", due))
+            if (TryStartReport(groupId, due))
             {
                 lastAutoAttempts[groupId] = now;
                 LogDetail("定时日报开始生成：群 " + groupId + "（应发时间 " + due.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + "）");
@@ -533,6 +534,10 @@ public partial class GroupDailyReportModule(
         {
             sharedConnection?.Dispose();
             sharedConnection = null;
+            foreach (KeyValuePair<string, TaskCompletionSource<string>> pending in pendingResponses)
+            {
+                pending.Value.TrySetCanceled();
+            }
             pendingResponses.Clear();
             receiveLoopStarted = false;
             providerName = "";
@@ -730,12 +735,25 @@ public partial class GroupDailyReportModule(
             {
                 try
                 {
-                    sharedConnection?.Dispose();
                     ClientWebSocket connection = new();
                     using CancellationTokenSource connectTimeout = new(TimeSpan.FromSeconds(10));
                     await ConnectOneBotAsync(connection, connectTimeout.Token);
-                    sharedConnection = connection;
-                    connectionReady.TrySetResult(true);
+                    await sendLock.WaitAsync(DestroyCancellationToken);
+                    try
+                    {
+                        if (DestroyCancellationToken.IsCancellationRequested)
+                        {
+                            connection.Dispose();
+                            return;
+                        }
+                        sharedConnection?.Dispose();
+                        sharedConnection = connection;
+                        connectionReady.TrySetResult(true);
+                    }
+                    finally
+                    {
+                        sendLock.Release();
+                    }
                     LogDetail("协议端已连接：" + ResolveOneBot().Url);
                     await ReceiveLoopCoreAsync(connection);
                 }
@@ -920,7 +938,7 @@ public partial class GroupDailyReportModule(
             interactor.Poke("⏳ 日报生成冷却中，剩余 " + remainingHours.ToString("F1", CultureInfo.InvariantCulture) + " 小时");
             return Task.CompletedTask;
         }
-        bool started = TryStartReport(groupId, operatorId?.ToString() ?? "system");
+        bool started = TryStartReport(groupId);
         if (started)
         {
             interactor.Poke("📊 正在生成 " + groupId + " 的群聊日报，请稍候...（完成后会自动发到群里）");
@@ -960,7 +978,7 @@ public partial class GroupDailyReportModule(
             }
             previewDay = parsed.Date;
         }
-        if (TryStartReport(groupId, "preview", previewDay, preview: true))
+        if (TryStartReport(groupId, previewDay, preview: true))
         {
             interactor.Poke("📝 正在生成 " + groupId + " 的日报预览（不会发到群里）...");
         }
@@ -1032,15 +1050,22 @@ public partial class GroupDailyReportModule(
     }
 
     [XmlFunction(FunctionMode.OneShot, "daily_report_reset")]
-    [Description("清掉某群的日报冷却与定时发送记录（写操作）：下一次手动/定时都能重新生成，不会触发重复补发")]
+    [Description("清掉某群的日报冷却与定时发送记录（写操作，仅白名单用户）：下一次手动/定时都能重新生成，不会触发重复补发")]
     public Task DailyReportReset(
         [Description("QQ群号或 group_openid")] string groupId,
-        [Description("是否同时清掉失败重试节流，默认 true")] bool clearAttempts = true)
+        [Description("是否同时清掉失败重试节流，默认 true")] bool clearAttempts = true,
+        [Description("发起请求的用户QQ号，需在白名单内")] long? operatorId = null)
     {
         groupId = (groupId ?? "").Trim();
         if (HasGroup(groupId) == false)
         {
             interactor.Poke("❌ 缺少群号");
+            return Task.CompletedTask;
+        }
+        if (operatorId == null || SplitList(Configuration.WhitelistUsers)
+            .Contains(operatorId.Value.ToString(CultureInfo.InvariantCulture)) == false)
+        {
+            interactor.Poke("❌ 只有白名单用户可以重置日报记录");
             return Task.CompletedTask;
         }
         bool removedSent = lastReportTimes.TryRemove(groupId, out _);
@@ -1085,7 +1110,7 @@ public partial class GroupDailyReportModule(
         return SplitList(raw).Any(entry => SameGroup(entry, groupId));
     }
 
-    bool TryStartReport(string groupId, string operatorId, DateTime? reportDay = null, bool preview = false)
+    bool TryStartReport(string groupId, DateTime? reportDay = null, bool preview = false)
     {
         if (generatingGroups.TryAdd(groupId, 0) == false)
         {
@@ -1141,7 +1166,16 @@ public partial class GroupDailyReportModule(
 
     async Task RunReportAsync(string groupId, DateTime? reportDay = null, bool preview = false)
     {
-        await reportGate.WaitAsync(DestroyCancellationToken);
+        try
+        {
+            await reportGate.WaitAsync(DestroyCancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // 等并发名额时插件卸载：不清掉会一直占着 generatingGroups
+            generatingGroups.TryRemove(groupId, out _);
+            return;
+        }
         try
         {
             // 1. 拉取群聊历史
@@ -1238,6 +1272,10 @@ public partial class GroupDailyReportModule(
             SaveScheduleState();
             interactor.Poke("✅ 群 " + groupId + " 的群聊日报已生成并发送到群里");
         }
+        catch (OperationCanceledException) when (DestroyCancellationToken.IsCancellationRequested)
+        {
+            LogDetail("日报生成因插件卸载取消");
+        }
         catch (Exception reportError)
         {
             logger.LogError(reportError, "日报生成失败");
@@ -1278,6 +1316,7 @@ public partial class GroupDailyReportModule(
         string anchorField = await ResolveHistoryAnchorFieldAsync();
         int analysisDays = Math.Clamp(Configuration.AnalysisDays, 1, 30);
         int maxMessages = Math.Clamp(Configuration.MaxMessages, 10, 10000);
+        int pageLimit = Math.Clamp((maxMessages + 99) / 100 + 1, 1, 100);
         bool naturalDay = IsNaturalDayWindow();
         DateTime now = DateTime.Now;
         (DateTime windowStart, DateTime windowEnd) = HistoryWindow(now, analysisDays, naturalDay, reportDay);
@@ -1288,7 +1327,7 @@ public partial class GroupDailyReportModule(
         string firstRawSample = "";
         string failureNote = "";
 
-        for (int page = 0; page < 25; page++)
+        for (int page = 0; page < pageLimit; page++)
         {
             List<JsonElement> pageMessages;
             try
@@ -1664,7 +1703,7 @@ public partial class GroupDailyReportModule(
         string text = ExtractMessageText(item).Trim();
         JsonElement sender = item.TryGetProperty("sender", out JsonElement senderElement) && senderElement.ValueKind == JsonValueKind.Object
             ? senderElement
-            : JsonDocument.Parse("{}").RootElement.Clone();
+            : default;
         string card = GetStringField(sender, "card");
         string nickname = GetStringField(sender, "nickname");
         long time = GetNumericField(item, "time");
@@ -1744,6 +1783,10 @@ public partial class GroupDailyReportModule(
         }
         List<long> sortedTimes = messages.Select(message => message.Time).OrderBy(time => time).ToList();
         long windowSeconds = Math.Clamp(windowMinutes, 1, 1440) * 60L;
+        if (windowSeconds >= 24 * 60 * 60L)
+        {
+            return "全天";
+        }
         int bestCount = 0;
         long bestStart = sortedTimes[0];
         int left = 0;
@@ -1760,9 +1803,8 @@ public partial class GroupDailyReportModule(
                 bestStart = sortedTimes[left];
             }
         }
-        // 窗口结束时间不要越过最后一条消息；只有一条时至少给一分钟，避免显示成「23:50-23:50」
-        long lastTime = sortedTimes[^1];
-        long endSeconds = Math.Min(bestStart + windowSeconds, Math.Max(lastTime, bestStart + 60));
+        // 显示宽度与滑动统计窗口一致，避免统计 90 分钟却显示成 20 分钟
+        long endSeconds = bestStart + windowSeconds;
         DateTime startLocal = DateTimeOffset.FromUnixTimeSeconds(bestStart).LocalDateTime;
         DateTime endLocal = DateTimeOffset.FromUnixTimeSeconds(endSeconds).LocalDateTime;
         return startLocal.ToString("HH:mm", CultureInfo.InvariantCulture) + "-"
