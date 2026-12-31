@@ -193,10 +193,64 @@ public class DailyReportConfig
 public partial class GroupDailyReportModule(
     XmlFunctionCaller functionCaller,
     ILogger<GroupDailyReportModule> logger,
-    Interactor<GroupDailyReportModule> interactor
-) : ChatBehaviour, IConfigurable<DailyReportConfig>
+    Interactor<GroupDailyReportModule> interactor,
+    ConfigurationSystem configurationSystem) : ChatBehaviour, IConfigurable<DailyReportConfig>
 {
-    public DailyReportConfig Configuration { get; set; } = null!;
+    DailyReportConfig configuration = null!;
+    public DailyReportConfig Configuration
+    {
+        get => configuration;
+        set
+        {
+            configuration = value;
+            cachedBotNickname = (configuration?.BotNickname ?? "").Trim();
+            ApplyDocumentMode();
+        }
+    }
+
+    XmlHandler? handler;
+    bool handlerResident;
+
+    /// <summary>设置页保存后切换文档注入方式（常驻 / 隐式），不用重载插件。</summary>
+    void ApplyDocumentMode()
+    {
+        if (handler == null)
+            return;
+        bool resident = configuration?.DocumentAlwaysResident ?? false;
+        if (resident == handlerResident)
+            return;
+        handlerResident = resident;
+        functionCaller.UnregisterHandler(handler);
+        if (resident)
+        {
+            functionCaller.RegisterHandler(handler, DocumentMode.Explicit, cancellationToken: DestroyCancellationToken);
+        }
+        else
+        {
+            var all = functionCaller.HandlerTable.GetAllHandlers();
+            for (int i = all.Count - 1; i >= 0; i--)
+            {
+                if (all[i].Name == handler.Name + "_Trigger")
+                    functionCaller.HandlerTable.Unregister(all[i]);
+            }
+            functionCaller.RegisterHandler(handler, DocumentMode.Implicit, cancellationToken: DestroyCancellationToken);
+        }
+    }
+
+    /// <summary>保存配置（设置页「保存并生效」）。</summary>
+    public void ApplyConfigAndSave(DailyReportConfig config)
+    {
+        if (config != null)
+            Configuration = config;
+        try
+        {
+            configurationSystem.SetConfiguration(typeof(GroupDailyReportModule), Configuration, Character?.StorageKey ?? "");
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "配置保存失败");
+        }
+    }
 
     // 模型不一定会照提示词里的字数来，解析后按版面能容下的长度再截一次
     const int TopicTitleMaxChars = 20;
@@ -351,7 +405,7 @@ public partial class GroupDailyReportModule(
 
     protected override Task OnAwake()
     {
-        XmlHandler handler = new(this)
+        handler = new(this)
         {
             Description = "发群聊日报、总结今天的群聊、/日报时用。",
             Explanation = "用户说『总结一下今天的群聊』『生成日报』或发送『/日报』时调用 GenerateDailyReport。生成是异步的：先返回已开始，完成后日报自动发到群里。同一群有冷却时间（配置控制），消息太少会提示不足。"
@@ -360,6 +414,7 @@ public partial class GroupDailyReportModule(
         functionCaller.RegisterHandler(handler,
             (Configuration?.DocumentAlwaysResident ?? false) ? DocumentMode.Explicit : DocumentMode.Implicit,
             cancellationToken: DestroyCancellationToken);
+        handlerResident = Configuration?.DocumentAlwaysResident ?? false;
         return Task.CompletedTask;
     }
 
